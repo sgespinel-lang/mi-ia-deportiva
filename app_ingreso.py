@@ -14,33 +14,62 @@ supabase: Client = create_client(URL, KEY)
 if 'peso_xg' not in st.session_state: st.session_state.peso_xg = 0.40
 if 'peso_tiros' not in st.session_state: st.session_state.peso_tiros = 0.25
 if 'peso_posesion' not in st.session_state: st.session_state.peso_posesion = 0.15
+if 'mostrar_resultados' not in st.session_state: st.session_state.mostrar_resultados = False
 
-# --- MOTOR DE INTELIGENCIA ---
+# --- MOTOR DE INTELIGENCIA MEJORADO (DINÁMICO LOCAL/VISITANTE) ---
 def motor_ia_avanzado(df_L, df_V, prom_liga):
     if pd.isna(prom_liga) or prom_liga <= 0: prom_liga = 1.35 
 
-    def analizar_equipo(df_ataque, df_defensa):
-        xg_f = np.nan_to_num(df_ataque['xg'].mean())
-        goles_f = np.nan_to_num(df_ataque['goles'].mean())
-        tiros_a = np.nan_to_num(df_ataque['tiros_arco'].mean())
-        pos_media = np.nan_to_num(df_ataque['posesion'].mean())
+    def calcular_fuerza_especifica(df):
+        """Calcula el poder ofensivo basado en estadísticas clave de un DataFrame específico"""
+        if df.empty: return 0.0
+        xg_f = np.nan_to_num(df['xg'].mean())
+        goles_f = np.nan_to_num(df['goles'].mean())
+        tiros_t = np.nan_to_num(df['tiros'].mean())
+        tiros_a = np.nan_to_num(df['tiros_arco'].mean())
+        pos_media = np.nan_to_num(df['posesion'].mean())
+        
         pos_f = pos_media / 50.0 if pos_media > 0 else 1.0
         
-        fuerza_ataque = (xg_f * st.session_state.peso_xg) + (goles_f * 0.20) + (tiros_a * st.session_state.peso_tiros) + (pos_f * st.session_state.peso_posesion)
+        # Fórmula: xG + Goles + Tiros al Arco + (Tiros Totales * 0.05) + Control de Posesión
+        poder = (xg_f * st.session_state.peso_xg) + \
+                (goles_f * 0.20) + \
+                (tiros_a * st.session_state.peso_tiros) + \
+                (tiros_t * 0.05) + \
+                (pos_f * st.session_state.peso_posesion)
+        return poder
 
-        xg_c_rival = np.nan_to_num(df_defensa['xg_rival'].mean())
-        goles_c_rival = np.nan_to_num(df_defensa['goles_recibidos'].mean())
+    def analizar_equipo(df_historial, df_defensa_rival, es_local=True):
+        # 1. Calculamos el poder promedio general del equipo
+        poder_general = calcular_fuerza_especifica(df_historial)
+        
+        # 2. Filtramos solo los partidos en la condición que juega hoy
+        condicion = 'local' if es_local else 'visitante'
+        df_condicion = df_historial[df_historial['local_visitante'] == condicion]
+        
+        # 3. Calculamos el multiplicador (Ratio de Localía/Visita)
+        if not df_condicion.empty and len(df_condicion) >= 1:
+            poder_condicion = calcular_fuerza_especifica(df_condicion)
+            ratio_condicion = poder_condicion / poder_general if poder_general > 0 else 1.0
+        else:
+            ratio_condicion = 1.0 # Si no hay historial en esta condición, no alteramos
+            
+        # 4. Evaluamos la defensa del rival general
+        xg_c_rival = np.nan_to_num(df_defensa_rival['xg_rival'].mean())
+        goles_c_rival = np.nan_to_num(df_defensa_rival['goles_recibidos'].mean())
         
         vulnerabilidad = ((xg_c_rival + goles_c_rival) / 2) / prom_liga
-        if vulnerabilidad <= 0: vulnerabilidad = 0.8 
-        if vulnerabilidad > 2.5: vulnerabilidad = 2.5 
+        vulnerabilidad = np.clip(vulnerabilidad, 0.5, 2.5) # Límites de seguridad
 
-        goles_esperados = max((fuerza_ataque * vulnerabilidad), 0.1)
+        # 5. Goles Esperados = Poder Base * Factor de Condición * Vulnerabilidad Rival
+        goles_esperados = max((poder_general * ratio_condicion * vulnerabilidad), 0.1)
         return goles_esperados
 
-    exp_L = analizar_equipo(df_L, df_V)
-    exp_V = analizar_equipo(df_V, df_L)
+    # Analizamos las expectativas proyectando la localía correcta
+    exp_L = analizar_equipo(df_L, df_V, es_local=True)
+    exp_V = analizar_equipo(df_V, df_L, es_local=False)
     
+    # Distribución de Poisson para probabilidades
     m = np.outer(poisson.pmf(range(8), exp_L), poisson.pmf(range(8), exp_V))
     
     prob_o25 = 1 - (m[0,0] + m[0,1] + m[0,2] + m[1,0] + m[1,1] + m[2,0])
@@ -48,8 +77,8 @@ def motor_ia_avanzado(df_L, df_V, prom_liga):
     
     return exp_L, exp_V, prob_o25, gana_L, empate, gana_V
 
-# --- INTERFAZ ---
-st.set_page_config(layout="wide", page_title="IA Predictiva")
+# --- INTERFAZ DE USUARIO ---
+st.set_page_config(layout="wide", page_title="IA Predictiva Pro")
 st.markdown("""<style>.stButton>button { width: 100%; border-radius: 8px; font-weight: bold; height: 3em; }</style>""", unsafe_allow_html=True)
 
 # Validación inicial de BD
@@ -65,8 +94,9 @@ except Exception as e:
 # --- PESTAÑAS ---
 t1, t2, t3 = st.tabs(["🚀 PRONÓSTICO IA", "📥 CARGAR ESTADÍSTICAS", "🧠 CEREBRO IA (APRENDIZAJE)"])
 
+# ----------------- T1: PRONÓSTICO -----------------
 with t1:
-    st.subheader("Motor de Predicción Avanzado")
+    st.subheader("Motor de Predicción Avanzado (Sensible al Factor Campo)")
     c1, c2, c3 = st.columns(3)
     with c1: liga_sel = st.selectbox("Liga", df_eq['liga'].unique())
     with c2: loc = st.selectbox("Local", df_eq[df_eq['liga']==liga_sel]['nombre'])
@@ -74,15 +104,9 @@ with t1:
     
     st.write("") 
     
-    # 1. Creamos una "memoria" para que no se borren los resultados
-    if 'mostrar_resultados' not in st.session_state:
-        st.session_state.mostrar_resultados = False
-
-    # 2. El botón solo activa la memoria
     if st.button("CALCULAR PROBABILIDADES", type="primary"):
         st.session_state.mostrar_resultados = True
 
-    # 3. Si la memoria está activa, mostramos y calculamos todo
     if st.session_state.mostrar_resultados:
         if loc == vis:
             st.error("❌ Equipos distintos por favor.")
@@ -103,18 +127,16 @@ with t1:
                 
                 st.divider()
                 r1, r2, r3, r4 = st.columns(4)
-                r1.metric(f"Proyección {loc}", f"{eL:.2f} goles")
-                r2.metric(f"Proyección {vis}", f"{eV:.2f} goles")
+                r1.metric(f"Proyección {loc} (Local)", f"{eL:.2f} goles")
+                r2.metric(f"Proyección {vis} (Visita)", f"{eV:.2f} goles")
                 r3.metric("Over 2.5", f"{o25:.1%}")
                 r4.metric("Prob. Empate", f"{emp:.1%}")
                 
                 st.bar_chart(pd.DataFrame({'Probabilidad': [gL, emp, gV]}, index=[loc, 'Empate', vis]))
 
                 st.write("### 💾 Guardar Resultados")
-                
                 prob_btts = (1 - poisson.pmf(0, eL)) * (1 - poisson.pmf(0, eV))
                 
-                # 4. Ahora este botón SI funcionará porque no está atrapado
                 if st.button("Guardar en Base de Datos"):
                     data_predicciones = {
                         "id_local": int(id_l),
@@ -140,14 +162,15 @@ with t1:
                         supabase.table("predicciones").insert(data_predicciones).execute()
                         st.success("✅ Guardado en tabla `predicciones` con éxito.")
                     except Exception as e:
-                        st.error(f"❌ Falló el guardado en `predicciones`. Detalle del error: {e}")
+                        st.error(f"❌ Falló el guardado en `predicciones`. Error: {e}")
 
                     try:    
                         supabase.table("registro_predicciones").insert(data_registro).execute()
                         st.success("✅ Guardado en tabla `registro_predicciones` (Cerebro IA) con éxito.")
                     except Exception as e:
-                        st.error(f"❌ Falló el guardado en `registro_predicciones`. Detalle del error: {e}")
+                        st.error(f"❌ Falló el guardado en `registro_predicciones`. Error: {e}")
 
+# ----------------- T2: CARGAR ESTADÍSTICAS -----------------
 with t2:
     st.subheader("Alimentar Base de Datos")
     with st.form("registro_simetrico", clear_on_submit=True):
@@ -188,6 +211,7 @@ with t2:
                 except Exception as e:
                     st.error(f"❌ Error al guardar estadísticas: {e}")
 
+# ----------------- T3: CEREBRO IA (APRENDIZAJE) -----------------
 with t3:
     st.header("🧠 Entrenamiento y Calibración del Modelo")
     
@@ -213,7 +237,7 @@ with t3:
                                 error_total = ((real_l - p['pred_l']) + (real_v - p['pred_v'])) / 2
                                 if error_total > 0.8: 
                                     st.session_state.peso_tiros += 0.02
-                                    st.warning("📈 IA Calibrada: Ajustando peso de Tiros.")
+                                    st.warning("📈 IA Calibrada: Ajustando peso de Tiros al Arco.")
                                 elif error_total < -0.8:
                                     st.session_state.peso_xg += 0.02
                                     st.warning("📉 IA Calibrada: Ajustando peso de xG.")
